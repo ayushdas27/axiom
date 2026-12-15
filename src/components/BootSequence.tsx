@@ -314,7 +314,7 @@ export const BootSequence: React.FC<BootSequenceProps> = ({ onComplete }) => {
             initial={{ opacity: 0 }}
             animate={{ opacity: stage >= 3 && stage < 5 ? 1 : 0 }}
             transition={{ duration: 0.35 }}
-            className="font-display text-5xl sm:text-7xl font-light tracking-[0.28em] pl-[0.28em] flex items-center justify-center"
+            className="font-display text-5xl sm:text-7xl font-light inline-flex items-center justify-center gap-4 sm:gap-6 leading-none"
             aria-label="AXIOM"
           >
             {displayChars.map((ch, idx) => {
@@ -322,10 +322,10 @@ export const BootSequence: React.FC<BootSequenceProps> = ({ onComplete }) => {
               return (
                 <span
                   key={idx}
-                  className={`inline-block w-[1.05ch] text-center transition-colors duration-150 ${
+                  className={`inline-flex items-center justify-center text-center transition-all duration-200 ${
                     isLocked
-                      ? "text-[#FFFFFF] font-display"
-                      : "text-[#777777] font-math scale-95"
+                      ? "text-[#FFFFFF] font-display w-auto min-w-[0.38em]"
+                      : "text-[#777777] font-math w-[0.85em] scale-90"
                   }`}
                 >
                   {ch}
