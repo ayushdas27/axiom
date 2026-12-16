@@ -1,5 +1,3 @@
-import { compile, derivative as mathjsDerivative, parse } from "mathjs";
-import nerdamer from "nerdamer";
 import {
   DiscreteTerm,
   MathComputationResult,
@@ -7,323 +5,16 @@ import {
   PiecewiseBranch,
 } from "./math-types";
 import {
-  equationToImplicit,
-  latexToAscii,
-  stripFunctionPrefix,
-} from "./latex-to-math";
-
-/**
- * Compiles a clean ASCII math expression into a fast numerical evaluator.
- */
-export function buildEvaluator(
-  expr: string,
-  variable: string = "x"
-): ((val: number) => number) | null {
-  try {
-    const compiled = compile(expr);
-    return (val: number) => {
-      try {
-        const res = compiled.evaluate({ [variable]: val, e: Math.E, pi: Math.PI });
-        if (typeof res === "number") return res;
-        if (res && typeof res === "object" && "re" in res && "im" in res) {
-          // Complex number: only return real if imaginary part is negligible
-          const c = res as { re: number; im: number };
-          return Math.abs(c.im) < 1e-9 ? c.re : NaN;
-        }
-        return Number(res);
-      } catch {
-        return NaN;
-      }
-    };
-  } catch {
-    return null;
-  }
-}
-
-export function buildImplicitEvaluator(
-  expr: string
-): ((x: number, y: number) => number) | null {
-  try {
-    const compiled = compile(expr);
-    return (x: number, y: number) => {
-      try {
-        const res = compiled.evaluate({ x, y, e: Math.E, pi: Math.PI });
-        return typeof res === "number" ? res : NaN;
-      } catch {
-        return NaN;
-      }
-    };
-  } catch {
-    return null;
-  }
-}
-
-function numericalDerivative(
-  fn: (x: number) => number,
-  x: number,
-  order: number = 1
-): number {
-  const h = order === 1 ? 1e-5 : 1e-3;
-  if (order <= 1) {
-    const f1 = fn(x + h);
-    const f2 = fn(x - h);
-    if (!Number.isFinite(f1) || !Number.isFinite(f2)) return NaN;
-    return (f1 - f2) / (2 * h);
-  }
-  // Recursive central difference for higher orders
-  return (
-    (numericalDerivative(fn, x + h, order - 1) -
-      numericalDerivative(fn, x - h, order - 1)) /
-    (2 * h)
-  );
-}
-
-function simpson(
-  fn: (x: number) => number,
-  a: number,
-  b: number
-): number {
-  const mid = 0.5 * (a + b);
-  const fa = fn(a);
-  const fm = fn(mid);
-  const fb = fn(b);
-  if (!Number.isFinite(fa) || !Number.isFinite(fm) || !Number.isFinite(fb)) {
-    return NaN;
-  }
-  return ((b - a) / 6) * (fa + 4 * fm + fb);
-}
-
-function adaptiveSimpson(
-  fn: (x: number) => number,
-  a: number,
-  b: number,
-  eps: number,
-  whole: number,
-  depth: number
-): number {
-  const mid = 0.5 * (a + b);
-  const left = simpson(fn, a, mid);
-  const right = simpson(fn, mid, b);
-  if (!Number.isFinite(left) || !Number.isFinite(right)) {
-    // Subdivide to isolate potential endpoint singularity
-    if (depth <= 0) return 0;
-    const l = adaptiveSimpson(fn, a, mid, eps / 2, 0, depth - 1);
-    const r = adaptiveSimpson(fn, mid, b, eps / 2, 0, depth - 1);
-    return l + r;
-  }
-  const delta = left + right - whole;
-  if (depth <= 0 || Math.abs(delta) <= 15 * eps) {
-    return left + right + delta / 15;
-  }
-  return (
-    adaptiveSimpson(fn, a, mid, eps / 2, left, depth - 1) +
-    adaptiveSimpson(fn, mid, b, eps / 2, right, depth - 1)
-  );
-}
-
-export function numericalIntegrate(
-  fn: (x: number) => number,
-  a: number,
-  b: number
-): number {
-  if (a === b) return 0;
-  const sign = a < b ? 1 : -1;
-  const lo = Math.min(a, b);
-  const hi = Math.max(a, b);
-
-  // Composite initial panels to avoid missing narrow spikes
-  const panels = 16;
-  const step = (hi - lo) / panels;
-  let total = 0;
-  for (let i = 0; i < panels; i++) {
-    const p0 = lo + i * step;
-    const p1 = lo + (i + 1) * step;
-    const w = simpson(fn, p0, p1);
-    total += adaptiveSimpson(fn, p0, p1, 1e-7 / panels, Number.isFinite(w) ? w : 0, 10);
-  }
-  return sign * total;
-}
-
-function toNerdamerCompatible(expr: string): string {
-  // Nerdamer uses log() for natural log; convert log10(x) -> (log(x)/log(10))
-  return expr.replace(/log10\(/g, "(1/log(10))*log(");
-}
-
-function trySymbolicDerivative(
-  expr: string,
-  variable: string,
-  order: number
-): { ascii: string; latex: string } | null {
-  try {
-    let node = parse(expr);
-    for (let i = 0; i < order; i++) {
-      node = mathjsDerivative(node, variable);
-    }
-    const ascii = node.toString();
-    const latex = node.toTex();
-    return { ascii, latex };
-  } catch {
-    try {
-      const nExpr = nerdamer.diff(toNerdamerCompatible(expr), variable, order);
-      const ascii = nExpr.toString();
-      if (!ascii || ascii.includes("diff(")) return null;
-      return { ascii, latex: nExpr.toTeX() };
-    } catch {
-      return null;
-    }
-  }
-}
-
-function trySymbolicIntegral(
-  expr: string,
-  variable: string
-): { ascii: string; latex: string } | null {
-  try {
-    const nExpr = nerdamer.integrate(toNerdamerCompatible(expr), variable);
-    const ascii = nExpr.toString();
-    // Nerdamer returns `integrate(...)` when no closed-form antiderivative exists
-    if (!ascii || ascii.includes("integrate(")) {
-      return null;
-    }
-    return { ascii, latex: nExpr.toTeX() };
-  } catch {
-    return null;
-  }
-}
-
-function evaluateLimitSide(
-  fn: (x: number) => number,
-  target: number,
-  dir: -1 | 1
-): number | null {
-  const offsets = [1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7];
-  const samples = offsets.map((h) => fn(target + dir * h));
-  const last = samples[samples.length - 1];
-  const prev = samples[samples.length - 2];
-
-  if (!Number.isFinite(last) || !Number.isFinite(prev)) {
-    // Check for divergence to +/- Infinity
-    if (samples.every((v) => Number.isFinite(v) && Math.abs(v) > 1e4)) {
-      return last > 0 ? Infinity : -Infinity;
-    }
-    return null;
-  }
-
-  // Check monotonic blow-up
-  if (Math.abs(last) > 1e6 && Math.abs(last) > Math.abs(prev) * 5) {
-    return last > 0 ? Infinity : -Infinity;
-  }
-
-  // Check convergence
-  if (Math.abs(last - prev) < 1e-3) {
-    return Math.abs(last) < 1e-9 ? 0 : last;
-  }
-
-  return null;
-}
-
-function parsePiecewise(rawLatex: string): PiecewiseBranch[] | null {
-  let clean = rawLatex.trim();
-  // Support LaTeX \begin{cases} a & x < 0 \\ b & x \ge 0 \end{cases}
-  const casesMatch = clean.match(/\\begin\{cases\}([\s\S]*?)\\end\{cases\}/);
-  if (casesMatch) {
-    clean = casesMatch[1];
-    const rows = clean.split(/\\\\/).map((r) => r.trim()).filter(Boolean);
-    const branches: PiecewiseBranch[] = [];
-    for (const row of rows) {
-      const [exprPart, condPart] = row.split("&").map((p) => p.trim());
-      if (!exprPart) continue;
-      const exprAscii = latexToAscii(exprPart);
-      const condAscii = condPart
-        ? latexToAscii(condPart).replace(/^(?:if|for)\s+/i, "")
-        : "true";
-      const fn = buildEvaluator(exprAscii, "x");
-      const condCompiled = compileCondition(condAscii);
-      if (fn && condCompiled) {
-        branches.push({
-          expr: exprAscii,
-          condition: condAscii,
-          evaluate: fn,
-          matches: condCompiled,
-        });
-      }
-    }
-    return branches.length > 0 ? branches : null;
-  }
-
-  // Support semicolon-separated: `x^2 if x >= 0; -x if x < 0`
-  const ascii = stripFunctionPrefix(latexToAscii(clean));
-  if (ascii.includes(";") || /\bif\b/i.test(ascii)) {
-    const parts = ascii.split(";").map((p) => p.trim()).filter(Boolean);
-    const branches: PiecewiseBranch[] = [];
-    for (const part of parts) {
-      const m = part.match(/^(.+?)\s+(?:if|for)\s+(.+)$/i);
-      const exprAscii = m ? m[1].trim() : part;
-      const condAscii = m ? m[2].trim() : "true";
-      const fn = buildEvaluator(exprAscii, "x");
-      const condCompiled = compileCondition(condAscii);
-      if (fn && condCompiled) {
-        branches.push({
-          expr: exprAscii,
-          condition: condAscii,
-          evaluate: fn,
-          matches: condCompiled,
-        });
-      }
-    }
-    return branches.length > 0 ? branches : null;
-  }
-
-  // Support ternary `cond ? a : b`
-  const ternary = ascii.match(/^(.+?)\?(.+?):(.+)$/);
-  if (ternary) {
-    const cond = compileCondition(ternary[1].trim());
-    const fnA = buildEvaluator(ternary[2].trim(), "x");
-    const fnB = buildEvaluator(ternary[3].trim(), "x");
-    if (cond && fnA && fnB) {
-      return [
-        {
-          expr: ternary[2].trim(),
-          condition: ternary[1].trim(),
-          evaluate: fnA,
-          matches: cond,
-        },
-        {
-          expr: ternary[3].trim(),
-          condition: `!(${ternary[1].trim()})`,
-          evaluate: fnB,
-          matches: (x: number) => !cond(x),
-        },
-      ];
-    }
-  }
-
-  return null;
-}
-
-function compileCondition(cond: string): ((x: number) => boolean) | null {
-  if (cond === "true" || cond === "otherwise" || cond === "else") {
-    return () => true;
-  }
-  try {
-    // Handle chained inequalities like `-2 <= x < 2`
-    const chained = cond.match(
-      /^(.+?)\s*(<=|<|>=|>)\s*x\s*(<=|<|>=|>)\s*(.+)$/
-    );
-    if (chained) {
-      const leftExpr = compile(`${chained[1]} ${chained[2]} x`);
-      const rightExpr = compile(`x ${chained[3]} ${chained[4]}`);
-      return (x: number) =>
-        Boolean(leftExpr.evaluate({ x, pi: Math.PI, e: Math.E })) &&
-        Boolean(rightExpr.evaluate({ x, pi: Math.PI, e: Math.E }));
-    }
-    const compiled = compile(cond);
-    return (x: number) =>
-      Boolean(compiled.evaluate({ x, pi: Math.PI, e: Math.E }));
-  } catch {
-    return null;
-  }
-}
+  getRustWasmSync,
+  rustCompileExpr,
+  rustDiffSlot,
+  rustEvalLimit,
+  rustIntegrateNum,
+  rustIntegrateSymSlot,
+  rustMakeEvaluator,
+  rustMakeImplicitEvaluator,
+  rustResetSlots,
+} from "./rust-wasm";
 
 export function formatNumber(n: number, precision: number = 5): string {
   if (!Number.isFinite(n)) {
@@ -336,6 +27,113 @@ export function formatNumber(n: number, precision: number = 5): string {
   }
   const fixed = Number(n.toPrecision(precision));
   return String(fixed);
+}
+
+function compileConditionRust(cond: string): ((x: number) => boolean) | null {
+  const trimmed = cond.trim();
+  if (trimmed === "true" || trimmed === "otherwise" || trimmed === "else") {
+    return () => true;
+  }
+
+  // Handle chained inequalities like `-2 <= x < 2`
+  const chained = trimmed.match(
+    /^(.+?)\s*(<=|<|>=|>|\\le|\\ge)\s*x\s*(<=|<|>=|>|\\le|\\ge)\s*(.+)$/
+  );
+  if (chained) {
+    const leftComp = rustCompileExpr(chained[1], "x", false);
+    const rightComp = rustCompileExpr(chained[4], "x", false);
+    if (leftComp.slot < 0 || rightComp.slot < 0) return null;
+    const evalL = rustMakeEvaluator(leftComp.slot);
+    const evalR = rustMakeEvaluator(rightComp.slot);
+    const op1 = chained[2].replace("\\le", "<=").replace("\\ge", ">=");
+    const op2 = chained[3].replace("\\le", "<=").replace("\\ge", ">=");
+    return (x: number) => {
+      const l = evalL(x);
+      const r = evalR(x);
+      const ok1 =
+        op1 === "<=" ? l <= x : op1 === "<" ? l < x : op1 === ">=" ? l >= x : l > x;
+      const ok2 =
+        op2 === "<=" ? x <= r : op2 === "<" ? x < r : op2 === ">=" ? x >= r : x > r;
+      return ok1 && ok2;
+    };
+  }
+
+  const single = trimmed.match(/^(.+?)\s*(<=|<|>=|>|\\le|\\ge)\s*(.+)$/);
+  if (single) {
+    const lhs = rustCompileExpr(single[1], "x", false);
+    const rhs = rustCompileExpr(single[3], "x", false);
+    if (lhs.slot < 0 || rhs.slot < 0) return null;
+    const evalL = rustMakeEvaluator(lhs.slot);
+    const evalR = rustMakeEvaluator(rhs.slot);
+    const op = single[2].replace("\\le", "<=").replace("\\ge", ">=");
+    return (x: number) => {
+      const l = evalL(x);
+      const r = evalR(x);
+      return op === "<=" ? l <= r : op === "<" ? l < r : op === ">=" ? l >= r : l > r;
+    };
+  }
+
+  return null;
+}
+
+function parsePiecewiseRust(rawLatex: string): PiecewiseBranch[] | null {
+  let clean = rawLatex.trim();
+  const casesMatch = clean.match(/\\begin\{cases\}([\s\S]*?)\\end\{cases\}/);
+  if (casesMatch) {
+    clean = casesMatch[1];
+    const rows = clean
+      .split(/\\\\/)
+      .map((r) => r.trim())
+      .filter(Boolean);
+    const branches: PiecewiseBranch[] = [];
+    for (const row of rows) {
+      const [exprPart, condPart] = row.split("&").map((p) => p.trim());
+      if (!exprPart) continue;
+      const compiled = rustCompileExpr(exprPart, "x", false);
+      const condCompiled = compileConditionRust(condPart || "true");
+      if (compiled.slot >= 0 && condCompiled) {
+        branches.push({
+          expr: compiled.display,
+          condition: condPart || "true",
+          evaluate: rustMakeEvaluator(compiled.slot),
+          matches: condCompiled,
+        });
+      }
+    }
+    return branches.length > 0 ? branches : null;
+  }
+
+  const cleanedText = clean
+    .replace(/\\text\{([^}]+)\}/g, " $1 ")
+    .replace(/\\mathrm\{([^}]+)\}/g, " $1 ")
+    .replace(/\\ge/g, ">=")
+    .replace(/\\le/g, "<=");
+
+  if (cleanedText.includes(";") || /\bif\b/i.test(cleanedText)) {
+    const parts = cleanedText
+      .split(";")
+      .map((p) => p.trim())
+      .filter(Boolean);
+    const branches: PiecewiseBranch[] = [];
+    for (const part of parts) {
+      const m = part.match(/^(.+?)\s+(?:if|for)\s+(.+)$/i);
+      const exprPart = m ? m[1].trim() : part;
+      const condPart = m ? m[2].trim() : "true";
+      const compiled = rustCompileExpr(exprPart, "x", false);
+      const condCompiled = compileConditionRust(condPart);
+      if (compiled.slot >= 0 && condCompiled) {
+        branches.push({
+          expr: compiled.display,
+          condition: condPart,
+          evaluate: rustMakeEvaluator(compiled.slot),
+          matches: condCompiled,
+        });
+      }
+    }
+    return branches.length > 0 ? branches : null;
+  }
+
+  return null;
 }
 
 export function computeMathOperation(
@@ -355,19 +153,30 @@ export function computeMathOperation(
     };
   }
 
-  const rawAscii = latexToAscii(latex);
+  if (!getRustWasmSync()) {
+    return {
+      ok: false,
+      error: "Loading Rust mathematical engine...",
+      operation,
+      normalizedExpr: latex,
+      originalDisplay: latex,
+      resultDisplay: "Initializing...",
+      accuracy: "UNDEFINED",
+    };
+  }
+
+  rustResetSlots();
 
   // 1. PIECEWISE
   if (operation === "piecewise") {
-    const branches = parsePiecewise(latex);
+    const branches = parsePiecewiseRust(latex);
     if (!branches) {
       return {
         ok: false,
-        error:
-          "Use syntax like: x^2 if x >= 0; -x if x < 0  or  x > 0 ? sin(x) : x^2",
+        error: "Use syntax like: x^2 if x >= 0; -x if x < 0",
         operation,
-        normalizedExpr: rawAscii,
-        originalDisplay: rawAscii,
+        normalizedExpr: latex,
+        originalDisplay: latex,
         resultDisplay: "Invalid piecewise syntax",
         accuracy: "UNDEFINED",
       };
@@ -381,9 +190,9 @@ export function computeMathOperation(
     return {
       ok: true,
       operation,
-      normalizedExpr: rawAscii,
+      normalizedExpr: latex,
       originalDisplay: `f(x) = { ${branches.map((b) => `${b.expr} (${b.condition})`).join(" ; ")} }`,
-      resultDisplay: `${branches.length} active branches`,
+      resultDisplay: `${branches.length} active branches (Rust WASM)`,
       accuracy: "EXACT SYMBOLIC",
       evaluatePrimary: evalPiecewise,
       piecewiseBranches: branches,
@@ -392,49 +201,41 @@ export function computeMathOperation(
 
   // 2. IMPLICIT
   if (operation === "implicit") {
-    const implicitExpr = equationToImplicit(rawAscii);
-    const fn = buildImplicitEvaluator(implicitExpr);
-    if (!fn || !Number.isFinite(fn(0.5, 0.5)) && Number.isNaN(fn(1, 1))) {
-      // Test a few points to ensure valid syntax
-      const test = fn ? fn(1, 1) : NaN;
-      if (!fn || (Number.isNaN(test) && Number.isNaN(fn(0.1, 0.1)))) {
-        return {
-          ok: false,
-          error: "Unable to parse implicit equation F(x, y) = 0.",
-          operation,
-          normalizedExpr: implicitExpr,
-          originalDisplay: rawAscii,
-          resultDisplay: "Parse Error",
-          accuracy: "UNDEFINED",
-        };
-      }
+    const compiled = rustCompileExpr(latex, "x", true);
+    if (compiled.slot < 0) {
+      return {
+        ok: false,
+        error: compiled.error || "Unable to parse implicit equation F(x, y) = 0.",
+        operation,
+        normalizedExpr: latex,
+        originalDisplay: latex,
+        resultDisplay: "Parse Error",
+        accuracy: "UNDEFINED",
+      };
     }
     return {
       ok: true,
-      operation,
-      normalizedExpr: implicitExpr,
-      originalDisplay: rawAscii.includes("=") ? rawAscii : `${rawAscii} = 0`,
-      resultDisplay: `F(x, y) = ${implicitExpr} = 0`,
+      operation: "implicit",
+      normalizedExpr: compiled.display,
+      originalDisplay: compiled.display,
+      resultDisplay: `F(x, y) = 0`,
       accuracy: "NUMERICAL APPROXIMATION",
-      note: "Contour extracted via adaptive marching-squares grid.",
-      evaluateImplicit: fn!,
+      note: "Evaluated by Rust WASM marching-squares contour solver.",
+      evaluateImplicit: rustMakeImplicitEvaluator(compiled.slot),
     };
   }
 
   // 3. PARAMETRIC
   if (operation === "parametric") {
-    const xExpr = stripFunctionPrefix(rawAscii);
-    const yExpr = stripFunctionPrefix(latexToAscii(secondaryLatex || "sin(t)"));
-    const evalX = buildEvaluator(xExpr, "t");
-    const evalY = buildEvaluator(yExpr, "t");
-    if (!evalX || !evalY) {
+    const xComp = rustCompileExpr(latex, "t", false);
+    const yComp = rustCompileExpr(secondaryLatex || "sin(t)", "t", false);
+    if (xComp.slot < 0 || yComp.slot < 0) {
       return {
         ok: false,
-        error: "Invalid parametric expressions x(t) or y(t).",
+        error: xComp.error || yComp.error || "Invalid parametric expressions.",
         operation,
-        normalizedExpr: xExpr,
-        secondaryNormalizedExpr: yExpr,
-        originalDisplay: `(${xExpr}, ${yExpr})`,
+        normalizedExpr: latex,
+        originalDisplay: latex,
         resultDisplay: "Parse Error",
         accuracy: "UNDEFINED",
       };
@@ -442,27 +243,26 @@ export function computeMathOperation(
     return {
       ok: true,
       operation,
-      normalizedExpr: xExpr,
-      secondaryNormalizedExpr: yExpr,
-      originalDisplay: `x(t) = ${xExpr},  y(t) = ${yExpr}`,
+      normalizedExpr: xComp.display,
+      secondaryNormalizedExpr: yComp.display,
+      originalDisplay: `x(t) = ${xComp.display},  y(t) = ${yComp.display}`,
       resultDisplay: `t ∈ [${formatNumber(params.paramMin)}, ${formatNumber(params.paramMax)}]`,
       accuracy: "EXACT SYMBOLIC",
-      evaluatePrimary: evalX,
-      evaluateSecondary: evalY,
+      evaluatePrimary: rustMakeEvaluator(xComp.slot),
+      evaluateSecondary: rustMakeEvaluator(yComp.slot),
     };
   }
 
   // 4. POLAR
   if (operation === "polar") {
-    const rExpr = stripFunctionPrefix(rawAscii);
-    const evalR = buildEvaluator(rExpr, "theta") ?? buildEvaluator(rExpr, "t");
-    if (!evalR) {
+    const rComp = rustCompileExpr(latex, "theta", false);
+    if (rComp.slot < 0) {
       return {
         ok: false,
-        error: "Invalid polar expression r(θ).",
+        error: rComp.error || "Invalid polar expression r(θ).",
         operation,
-        normalizedExpr: rExpr,
-        originalDisplay: `r(θ) = ${rExpr}`,
+        normalizedExpr: latex,
+        originalDisplay: latex,
         resultDisplay: "Parse Error",
         accuracy: "UNDEFINED",
       };
@@ -470,30 +270,30 @@ export function computeMathOperation(
     return {
       ok: true,
       operation,
-      normalizedExpr: rExpr,
-      originalDisplay: `r(θ) = ${rExpr}`,
+      normalizedExpr: rComp.display,
+      originalDisplay: `r(θ) = ${rComp.display}`,
       resultDisplay: `θ ∈ [${formatNumber(params.paramMin)}, ${formatNumber(params.paramMax)}]`,
       accuracy: "EXACT SYMBOLIC",
-      evaluatePrimary: evalR,
+      evaluatePrimary: rustMakeEvaluator(rComp.slot),
     };
   }
 
   // 5. SUMMATION & PRODUCT
   if (operation === "summation" || operation === "product") {
-    const expr = stripFunctionPrefix(rawAscii);
     const idxVar = variable || "n";
-    const evalTerm = buildEvaluator(expr, idxVar);
-    if (!evalTerm) {
+    const compiled = rustCompileExpr(latex, idxVar, false);
+    if (compiled.slot < 0) {
       return {
         ok: false,
-        error: `Unable to parse term expression in variable '${idxVar}'.`,
+        error: compiled.error || `Unable to parse term in '${idxVar}'.`,
         operation,
-        normalizedExpr: expr,
-        originalDisplay: expr,
+        normalizedExpr: latex,
+        originalDisplay: latex,
         resultDisplay: "Parse Error",
         accuracy: "UNDEFINED",
       };
     }
+    const evalTerm = rustMakeEvaluator(compiled.slot);
     const start = Math.round(params.lowerBound);
     const end = Math.min(start + 200, Math.round(params.upperBound));
     const terms: DiscreteTerm[] = [];
@@ -506,8 +306,8 @@ export function computeMathOperation(
           ok: false,
           error: `Term undefined at ${idxVar} = ${k}.`,
           operation,
-          normalizedExpr: expr,
-          originalDisplay: expr,
+          normalizedExpr: compiled.display,
+          originalDisplay: compiled.display,
           resultDisplay: "Undefined term",
           accuracy: "UNDEFINED",
         };
@@ -520,8 +320,8 @@ export function computeMathOperation(
     return {
       ok: true,
       operation,
-      normalizedExpr: expr,
-      originalDisplay: `${sym}(${expr}), ${idxVar} = ${start} → ${end}`,
+      normalizedExpr: compiled.display,
+      originalDisplay: `${sym}(${compiled.display}), ${idxVar} = ${start} → ${end}`,
       resultDisplay: formatNumber(acc, 7),
       numericValue: acc,
       accuracy: "EXACT SYMBOLIC",
@@ -530,30 +330,45 @@ export function computeMathOperation(
     };
   }
 
-  // Standard single-variable expression f(x)
-  const cleanExpr = stripFunctionPrefix(rawAscii);
+  // Standard single-variable expression (or auto-detected implicit equation)
   const v = variable || "x";
-  const evalPrimary = buildEvaluator(cleanExpr, v);
-  if (!evalPrimary) {
+  const compiled = rustCompileExpr(latex, v, false);
+  if (compiled.slot < 0) {
     return {
       ok: false,
-      error: "Syntax error in mathematical expression.",
+      error: compiled.error || "Syntax error in mathematical expression.",
       operation,
-      normalizedExpr: cleanExpr,
-      originalDisplay: cleanExpr,
+      normalizedExpr: latex,
+      originalDisplay: latex,
       resultDisplay: "Syntax Error",
       accuracy: "UNDEFINED",
     };
   }
+
+  // Auto-switch to implicit visualization if user entered an equation with `y` like `x^2 + y^2 = 9` in Plot mode
+  if (operation === "plot" && compiled.isImplicit) {
+    return {
+      ok: true,
+      operation: "implicit",
+      normalizedExpr: compiled.display,
+      originalDisplay: compiled.display,
+      resultDisplay: `Implicit contour: ${compiled.display}`,
+      accuracy: "NUMERICAL APPROXIMATION",
+      note: "Auto-detected implicit equation in (x, y) via Rust WASM.",
+      evaluateImplicit: rustMakeImplicitEvaluator(compiled.slot),
+    };
+  }
+
+  const evalPrimary = rustMakeEvaluator(compiled.slot);
 
   // 6. PLOT
   if (operation === "plot") {
     return {
       ok: true,
       operation,
-      normalizedExpr: cleanExpr,
-      originalDisplay: `f(${v}) = ${cleanExpr}`,
-      resultDisplay: `f(${v}) = ${cleanExpr}`,
+      normalizedExpr: compiled.display,
+      originalDisplay: `f(${v}) = ${compiled.display}`,
+      resultDisplay: `f(${v}) = ${compiled.display}`,
       accuracy: "EXACT SYMBOLIC",
       evaluatePrimary: evalPrimary,
     };
@@ -562,21 +377,18 @@ export function computeMathOperation(
   // 7. DIFFERENTIATION
   if (operation === "derivative") {
     const order = Math.max(1, Math.min(5, params.derivativeOrder || 1));
-    const symDeriv = trySymbolicDerivative(cleanExpr, v, order);
     const primeLabel = order === 1 ? "'" : order === 2 ? "''" : `^(${order})`;
+    const diff = rustDiffSlot(compiled.slot, order);
 
-    if (symDeriv) {
-      const evalDeriv =
-        buildEvaluator(symDeriv.ascii, v) ??
-        ((x: number) => numericalDerivative(evalPrimary, x, order));
+    if (diff) {
+      const evalDeriv = rustMakeEvaluator(diff.slot);
       const slopeAtX0 = evalDeriv(params.tangentX);
       return {
         ok: true,
         operation,
-        normalizedExpr: cleanExpr,
-        originalDisplay: `f(${v}) = ${cleanExpr}`,
-        resultDisplay: `f${primeLabel}(${v}) = ${symDeriv.ascii}`,
-        resultLatex: symDeriv.latex,
+        normalizedExpr: compiled.display,
+        originalDisplay: `f(${v}) = ${compiled.display}`,
+        resultDisplay: `f${primeLabel}(${v}) = ${diff.display}`,
         accuracy: "EXACT SYMBOLIC",
         numericValue: slopeAtX0,
         evaluatePrimary: evalPrimary,
@@ -584,32 +396,27 @@ export function computeMathOperation(
       };
     }
 
-    const evalNumDeriv = (x: number) => numericalDerivative(evalPrimary, x, order);
     return {
-      ok: true,
+      ok: false,
+      error: "Symbolic differentiation failed.",
       operation,
-      normalizedExpr: cleanExpr,
-      originalDisplay: `f(${v}) = ${cleanExpr}`,
-      resultDisplay: `f${primeLabel}(${formatNumber(params.tangentX)}) ≈ ${formatNumber(evalNumDeriv(params.tangentX))}`,
-      accuracy: "NUMERICAL APPROXIMATION",
-      note: "Symbolic derivative unavailable; using central-difference approximation.",
-      numericValue: evalNumDeriv(params.tangentX),
-      evaluatePrimary: evalPrimary,
-      evaluateDerivative: evalNumDeriv,
+      normalizedExpr: compiled.display,
+      originalDisplay: compiled.display,
+      resultDisplay: "Error",
+      accuracy: "UNDEFINED",
     };
   }
 
   // 8. INTEGRATION
   if (operation === "integral") {
-    const symInt = trySymbolicIntegral(cleanExpr, v);
-    const evalAnti = symInt ? buildEvaluator(symInt.ascii, v) : null;
+    const symInt = rustIntegrateSymSlot(compiled.slot);
+    const evalAnti = symInt ? rustMakeEvaluator(symInt.slot) : undefined;
 
     if (params.isDefinite) {
       const a = params.lowerBound;
       const b = params.upperBound;
 
-      // Try exact FTC evaluation F(b) - F(a) if symbolic antiderivative is valid & real
-      if (evalAnti) {
+      if (symInt && evalAnti) {
         const fa = evalAnti(a);
         const fb = evalAnti(b);
         if (Number.isFinite(fa) && Number.isFinite(fb)) {
@@ -617,10 +424,9 @@ export function computeMathOperation(
           return {
             ok: true,
             operation,
-            normalizedExpr: cleanExpr,
-            originalDisplay: `∫[${formatNumber(a)}, ${formatNumber(b)}] (${cleanExpr}) d${v}`,
-            resultDisplay: `${formatNumber(exactVal, 7)}   (F(${v}) = ${symInt!.ascii})`,
-            resultLatex: symInt!.latex,
+            normalizedExpr: compiled.display,
+            originalDisplay: `∫[${formatNumber(a)}, ${formatNumber(b)}] (${compiled.display}) d${v}`,
+            resultDisplay: `${formatNumber(exactVal, 7)}   (F(${v}) = ${symInt.display})`,
             accuracy: "EXACT SYMBOLIC",
             numericValue: exactVal,
             evaluatePrimary: evalPrimary,
@@ -629,31 +435,26 @@ export function computeMathOperation(
         }
       }
 
-      // Numerical fallback via Adaptive Simpson's
-      const numVal = numericalIntegrate(evalPrimary, a, b);
+      const numVal = rustIntegrateNum(compiled.slot, a, b);
       return {
         ok: true,
         operation,
-        normalizedExpr: cleanExpr,
-        originalDisplay: `∫[${formatNumber(a)}, ${formatNumber(b)}] (${cleanExpr}) d${v}`,
+        normalizedExpr: compiled.display,
+        originalDisplay: `∫[${formatNumber(a)}, ${formatNumber(b)}] (${compiled.display}) d${v}`,
         resultDisplay: `≈ ${formatNumber(numVal, 7)}`,
         accuracy: "NUMERICAL APPROXIMATION",
-        note: symInt
-          ? "Boundary singularity or branch cut; evaluated numerically via adaptive Simpson quadrature."
-          : "Closed-form elementary antiderivative unavailable; evaluated numerically via adaptive Simpson quadrature.",
+        note: "Evaluated in Rust WASM via adaptive Simpson quadrature.",
         numericValue: numVal,
         evaluatePrimary: evalPrimary,
       };
     } else {
-      // Indefinite integral
       if (symInt && evalAnti) {
         return {
           ok: true,
           operation,
-          normalizedExpr: cleanExpr,
-          originalDisplay: `∫ (${cleanExpr}) d${v}`,
-          resultDisplay: `${symInt.ascii} + C`,
-          resultLatex: `${symInt.latex} + C`,
+          normalizedExpr: compiled.display,
+          originalDisplay: `∫ (${compiled.display}) d${v}`,
+          resultDisplay: `${symInt.display} + C`,
           accuracy: "EXACT SYMBOLIC",
           evaluatePrimary: evalPrimary,
           evaluateAntiderivative: evalAnti,
@@ -662,11 +463,11 @@ export function computeMathOperation(
       return {
         ok: true,
         operation,
-        normalizedExpr: cleanExpr,
-        originalDisplay: `∫ (${cleanExpr}) d${v}`,
+        normalizedExpr: compiled.display,
+        originalDisplay: `∫ (${compiled.display}) d${v}`,
         resultDisplay: "No elementary closed-form antiderivative",
         accuracy: "UNDEFINED",
-        note: "Switch to Definite Integral to compute a numerical area over [a, b].",
+        note: "Switch to Definite Integral for adaptive numerical quadrature.",
         evaluatePrimary: evalPrimary,
       };
     }
@@ -675,10 +476,7 @@ export function computeMathOperation(
   // 9. LIMITS
   if (operation === "limit") {
     const target = params.limitTarget;
-    const left = evaluateLimitSide(evalPrimary, target, -1);
-    const right = evaluateLimitSide(evalPrimary, target, 1);
-    const direct = evalPrimary(target);
-    const valueAtTarget = Number.isFinite(direct) ? direct : null;
+    const { left, right, direct } = rustEvalLimit(compiled.slot, target);
 
     let exists = false;
     let limitVal: number | undefined = undefined;
@@ -699,10 +497,10 @@ export function computeMathOperation(
         limitVal = 0.5 * (left + right);
         if (Math.abs(limitVal) < 1e-7) limitVal = 0;
         display = formatNumber(limitVal, 6);
-        if (valueAtTarget !== null && Math.abs(valueAtTarget - limitVal) < 1e-6) {
+        if (direct !== null && Math.abs(direct - limitVal) < 1e-6) {
           accuracy = "EXACT SYMBOLIC";
-          limitVal = valueAtTarget;
-          display = formatNumber(valueAtTarget, 6);
+          limitVal = direct;
+          display = formatNumber(direct, 6);
         }
       } else {
         display = `DNE (L⁻ = ${formatNumber(left)}, L⁺ = ${formatNumber(right)})`;
@@ -712,8 +510,8 @@ export function computeMathOperation(
     return {
       ok: true,
       operation,
-      normalizedExpr: cleanExpr,
-      originalDisplay: `lim(${v} → ${formatNumber(target)}) ${cleanExpr}`,
+      normalizedExpr: compiled.display,
+      originalDisplay: `lim(${v} → ${formatNumber(target)}) ${compiled.display}`,
       resultDisplay: display,
       accuracy,
       numericValue: limitVal,
@@ -723,7 +521,7 @@ export function computeMathOperation(
         leftLimit: left,
         rightLimit: right,
         exists,
-        valueAtTarget,
+        valueAtTarget: direct,
       },
     };
   }
@@ -732,8 +530,8 @@ export function computeMathOperation(
     ok: false,
     error: "Unsupported operation.",
     operation,
-    normalizedExpr: cleanExpr,
-    originalDisplay: cleanExpr,
+    normalizedExpr: compiled.display,
+    originalDisplay: compiled.display,
     resultDisplay: "",
     accuracy: "UNDEFINED",
   };

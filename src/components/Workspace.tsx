@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { computeMathOperation, formatNumber } from "@/lib/math-engine";
 import { MathComputationResult, OperationParams } from "@/lib/math-types";
+import { initRustWasm } from "@/lib/rust-wasm";
 import { BootSequence } from "./BootSequence";
 import { EquationComposer } from "./EquationComposer";
 import { GrainBackground } from "./GrainBackground";
@@ -44,11 +45,10 @@ const INITIAL_PARAMS: OperationParams = {
 export const Workspace: React.FC = () => {
   const [booted, setBooted] = useState(false);
   const [showIntro, setShowIntro] = useState(true);
+  const [wasmReady, setWasmReady] = useState(false);
 
   const [params, setParams] = useState<OperationParams>(INITIAL_PARAMS);
-  const [result, setResult] = useState<MathComputationResult | null>(() =>
-    computeMathOperation(INITIAL_PARAMS)
-  );
+  const [result, setResult] = useState<MathComputationResult | null>(null);
   const [viewport, setViewport] = useState<Viewport>(DEFAULT_VIEWPORT);
 
   const [isPlaying, setIsPlaying] = useState(true);
@@ -68,14 +68,23 @@ export const Workspace: React.FC = () => {
     setAnimTrigger((t) => t + 1);
   }, []);
 
-  // Recompute whenever params change (debounced slightly for smooth typing)
   useEffect(() => {
+    initRustWasm().then((instance) => {
+      if (instance) {
+        setWasmReady(true);
+      }
+    });
+  }, []);
+
+  // Recompute whenever params change or Rust WASM finishes loading
+  useEffect(() => {
+    if (!wasmReady) return;
     const timer = setTimeout(() => {
       const computed = computeMathOperation(params);
       setResult(computed);
-    }, 140);
+    }, 100);
     return () => clearTimeout(timer);
-  }, [params]);
+  }, [params, wasmReady]);
 
   const handleExecute = useCallback(() => {
     const computed = computeMathOperation(params);
