@@ -60,6 +60,10 @@ export const MathGraph: React.FC<MathGraphProps> = ({
     vp: Viewport;
   } | null>(null);
   const pointerPxRef = useRef<{ x: number; y: number } | null>(null);
+  const viewportRef = useRef<Viewport>(viewport);
+  viewportRef.current = viewport;
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const lastPinchDistRef = useRef<number | null>(null);
   const [size, setSize] = useState({ width: 1200, height: 800 });
 
   // Reset animation progress when expression/operation/trigger changes
@@ -755,35 +759,59 @@ export const MathGraph: React.FC<MathGraphProps> = ({
     toScreenY,
   ]);
 
-  // Pointer & Wheel Interactions
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
-    const rect = e.currentTarget.getBoundingClientRect();
-    const px = e.clientX - rect.left;
-    const py = e.clientY - rect.top;
+  // Non-passive native wheel listener so mouse-wheel & trackpad pinch zoom only the graph (never the browser UI)
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
 
-    const wx = toWorldX(px, rect.width, viewport);
-    const wy = toWorldY(py, rect.height, viewport);
+    const onNativeWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
 
-    const factor = e.deltaY > 0 ? 1.12 : 0.89;
-    const newXMin = wx - (wx - viewport.xMin) * factor;
-    const newXMax = wx + (viewport.xMax - wx) * factor;
-    const newYMin = wy - (wy - viewport.yMin) * factor;
-    const newYMax = wy + (viewport.yMax - wy) * factor;
+      const vp = viewportRef.current;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
 
-    // Prevent extreme zoom
-    if (newXMax - newXMin < 1e-4 || newXMax - newXMin > 1e5) return;
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+      const wx = toWorldX(px, rect.width, vp);
+      const wy = toWorldY(py, rect.height, vp);
 
-    onViewportChange({
-      xMin: newXMin,
-      xMax: newXMax,
-      yMin: newYMin,
-      yMax: newYMax,
-    });
-  };
+      // Trackpad pinch (ctrlKey) uses finer deltaY; mouse wheel uses larger steps
+      const intensity = e.ctrlKey ? 0.012 : 0.0018;
+      const factor = Math.exp(Math.max(-0.35, Math.min(0.35, e.deltaY * intensity)));
+
+      const newXMin = wx - (wx - vp.xMin) * factor;
+      const newXMax = wx + (vp.xMax - wx) * factor;
+      const newYMin = wy - (wy - vp.yMin) * factor;
+      const newYMax = wy + (vp.yMax - wy) * factor;
+
+      if (newXMax - newXMin < 1e-4 || newXMax - newXMin > 1e5) return;
+
+      onViewportChange({
+        xMin: newXMin,
+        xMax: newXMax,
+        yMin: newYMin,
+        yMax: newYMax,
+      });
+    };
+
+    canvas.addEventListener("wheel", onNativeWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", onNativeWheel);
+  }, [onViewportChange, toWorldX, toWorldY]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (activePointersRef.current.size === 2) {
+      isDraggingRef.current = false;
+      dragStartRef.current = null;
+      const pts = Array.from(activePointersRef.current.values());
+      lastPinchDistRef.current = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      return;
+    }
+
     isDraggingRef.current = true;
     dragStartRef.current = {
       clientX: e.clientX,
@@ -797,6 +825,40 @@ export const MathGraph: React.FC<MathGraphProps> = ({
     const px = e.clientX - rect.left;
     const py = e.clientY - rect.top;
     pointerPxRef.current = { x: px, y: py };
+
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    // Two-finger touch pinch zoom on graph only
+    if (activePointersRef.current.size === 2 && lastPinchDistRef.current !== null) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      if (dist > 0 && lastPinchDistRef.current > 0) {
+        const factor = lastPinchDistRef.current / dist;
+        lastPinchDistRef.current = dist;
+
+        const midX = (pts[0].x + pts[1].x) / 2 - rect.left;
+        const midY = (pts[0].y + pts[1].y) / 2 - rect.top;
+        const wx = toWorldX(midX, rect.width, viewport);
+        const wy = toWorldY(midY, rect.height, viewport);
+
+        const newXMin = wx - (wx - viewport.xMin) * factor;
+        const newXMax = wx + (viewport.xMax - wx) * factor;
+        const newYMin = wy - (wy - viewport.yMin) * factor;
+        const newYMax = wy + (viewport.yMax - wy) * factor;
+
+        if (newXMax - newXMin >= 1e-4 && newXMax - newXMin <= 1e5) {
+          onViewportChange({
+            xMin: newXMin,
+            xMax: newXMax,
+            yMin: newYMin,
+            yMax: newYMax,
+          });
+        }
+      }
+      return;
+    }
 
     if (isDraggingRef.current && dragStartRef.current) {
       const { clientX, clientY, vp } = dragStartRef.current;
@@ -830,6 +892,10 @@ export const MathGraph: React.FC<MathGraphProps> = ({
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size < 2) {
+      lastPinchDistRef.current = null;
+    }
     if (isDraggingRef.current) {
       isDraggingRef.current = false;
       dragStartRef.current = null;
@@ -853,10 +919,10 @@ export const MathGraph: React.FC<MathGraphProps> = ({
     >
       <canvas
         ref={canvasRef}
-        onWheel={handleWheel}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
         onPointerLeave={handlePointerLeave}
         className="block h-full w-full touch-none"
       />

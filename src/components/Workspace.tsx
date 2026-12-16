@@ -76,6 +76,37 @@ export const Workspace: React.FC = () => {
     });
   }, []);
 
+  // Prevent browser/display zoom (Ctrl+Wheel, pinch, Ctrl +/-/0) while allowing graph zoom
+  useEffect(() => {
+    const onWindowWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        (e.key === "+" || e.key === "-" || e.key === "=" || e.key === "0")
+      ) {
+        e.preventDefault();
+      }
+    };
+    const preventGesture = (e: Event) => {
+      e.preventDefault();
+    };
+
+    window.addEventListener("wheel", onWindowWheel, { passive: false });
+    window.addEventListener("keydown", onKeyDown, { passive: false });
+    window.addEventListener("gesturestart", preventGesture, { passive: false });
+    window.addEventListener("gesturechange", preventGesture, { passive: false });
+    return () => {
+      window.removeEventListener("wheel", onWindowWheel);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("gesturestart", preventGesture);
+      window.removeEventListener("gesturechange", preventGesture);
+    };
+  }, []);
+
   // Recompute whenever params change or Rust WASM finishes loading
   useEffect(() => {
     if (!wasmReady) return;
