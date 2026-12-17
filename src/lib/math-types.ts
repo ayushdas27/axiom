@@ -77,6 +77,15 @@ export interface MathComputationResult {
   evaluateSecondary?: (t: number) => number;
   /** Implicit evaluator F(x, y) */
   evaluateImplicit?: (x: number, y: number) => number;
+  /** Native Rust WASM marching-squares segment solver */
+  evaluateImplicitSegments?: (
+    xMin: number,
+    xMax: number,
+    yMin: number,
+    yMax: number,
+    cols: number,
+    rows: number
+  ) => Float64Array;
   /** Piecewise branches */
   piecewiseBranches?: PiecewiseBranch[];
   /** Discrete summation/product terms */

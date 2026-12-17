@@ -21,6 +21,17 @@ interface AxiomWasmExports {
   integrate_sym_slot(slot: number): number;
   integrate_num(slot: number, a: number, b: number): number;
   eval_limit(slot: number, target: number, outPtr: number): void;
+  eval_implicit_segments(
+    slot: number,
+    xMin: number,
+    xMax: number,
+    yMin: number,
+    yMax: number,
+    cols: number,
+    rows: number,
+    outPtr: number,
+    maxSegments: number
+  ): number;
   get_slot_text(slot: number, outPtr: number, maxLen: number): number;
   get_last_error(outPtr: number, maxLen: number): number;
 }
@@ -190,6 +201,40 @@ export function rustMakeImplicitEvaluator(
     const wasm = wasmInstance;
     if (!wasm || slot < 0) return NaN;
     return wasm.eval_slot(slot, x, y);
+  };
+}
+
+export function rustMakeImplicitSegmentSolver(
+  slot: number
+): (
+  xMin: number,
+  xMax: number,
+  yMin: number,
+  yMax: number,
+  cols: number,
+  rows: number
+) => Float64Array {
+  return (xMin, xMax, yMin, yMax, cols, rows) => {
+    const wasm = wasmInstance;
+    if (!wasm || slot < 0) return new Float64Array(0);
+    const maxSegments = 20000;
+    const ptr = wasm.alloc_f64(maxSegments * 4);
+    const count = wasm.eval_implicit_segments(
+      slot,
+      xMin,
+      xMax,
+      yMin,
+      yMax,
+      cols,
+      rows,
+      ptr,
+      maxSegments
+    );
+    const copy = new Float64Array(
+      new Float64Array(wasm.memory.buffer, ptr, count * 4)
+    );
+    wasm.dealloc_f64(ptr, maxSegments * 4);
+    return copy;
   };
 }
 

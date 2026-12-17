@@ -4,6 +4,7 @@ import React, { useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { ChevronUp, CornerDownLeft, Sigma, X } from "lucide-react";
 import { OperationParams, OperationType } from "@/lib/math-types";
+import { detectSmartOperation } from "@/lib/math-engine";
 import { MathFieldHandle, MathFieldInput } from "./MathFieldInput";
 import { SymbolPalette } from "./SymbolPalette";
 
@@ -456,9 +457,16 @@ export const EquationComposer: React.FC<EquationComposerProps> = ({
               <MathFieldInput
                 ref={mathFieldRef}
                 value={params.latex}
-                onChange={(latex) => onParamsChange({ ...params, latex })}
+                onChange={(latex) => {
+                  const detected = detectSmartOperation(latex, params.operation);
+                  if (detected) {
+                    onParamsChange({ ...params, latex, ...detected });
+                  } else {
+                    onParamsChange({ ...params, latex });
+                  }
+                }}
                 onSubmit={onExecute}
-                placeholder="Enter mathematical expression..."
+                placeholder="Enter any mathematical expression..."
               />
             </div>
 

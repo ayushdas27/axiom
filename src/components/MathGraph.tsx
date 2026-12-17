@@ -665,12 +665,38 @@ export const MathGraph: React.FC<MathGraphProps> = ({
           ctx.restore();
         }
 
-        // 8. IMPLICIT (Marching Squares)
-        if (
-          result.operation === "implicit" &&
-          result.evaluateImplicit &&
-          showPrimary
-        ) {
+        // 8. IMPLICIT (Native Rust WASM Marching Squares + Bisection)
+        if (result.operation === "implicit" && showPrimary) {
+          if (result.evaluateImplicitSegments) {
+            const segs = result.evaluateImplicitSegments(
+              viewport.xMin,
+              viewport.xMax,
+              viewport.yMin,
+              viewport.yMax,
+              240,
+              180
+            );
+            const totalSegs = segs.length / 4;
+            const visibleSegs = Math.floor(totalSegs * progress);
+            ctx.save();
+            ctx.strokeStyle = "#FFFFFF";
+            ctx.lineWidth = 1.75;
+            ctx.lineCap = "round";
+            ctx.beginPath();
+            for (let s = 0; s < visibleSegs; s++) {
+              const base = s * 4;
+              ctx.moveTo(
+                toScreenX(segs[base], w, viewport),
+                toScreenY(segs[base + 1], h, viewport)
+              );
+              ctx.lineTo(
+                toScreenX(segs[base + 2], w, viewport),
+                toScreenY(segs[base + 3], h, viewport)
+              );
+            }
+            ctx.stroke();
+            ctx.restore();
+          } else if (result.evaluateImplicit) {
           const cols = Math.min(140, Math.floor(w / 7));
           const rows = Math.min(100, Math.floor(h / 7));
           const maxCols = Math.max(1, Math.floor(cols * progress));
@@ -722,6 +748,7 @@ export const MathGraph: React.FC<MathGraphProps> = ({
           }
           ctx.stroke();
           ctx.restore();
+          }
         }
       }
 

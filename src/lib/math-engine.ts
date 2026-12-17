@@ -2,6 +2,7 @@ import {
   DiscreteTerm,
   MathComputationResult,
   OperationParams,
+  OperationType,
   PiecewiseBranch,
 } from "./math-types";
 import {
@@ -13,8 +14,82 @@ import {
   rustIntegrateSymSlot,
   rustMakeEvaluator,
   rustMakeImplicitEvaluator,
+  rustMakeImplicitSegmentSolver,
   rustResetSlots,
 } from "./rust-wasm";
+
+function normalizeUnicodePreview(s: string): string {
+  let out = "";
+  for (const ch of s) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code >= 0x1d400 && code <= 0x1d6a3) {
+      const inBlock = (code - 0x1d400) % 52;
+      out += String.fromCharCode(inBlock < 26 ? 65 + inBlock : 97 + (inBlock - 26));
+    } else if (code >= 0x1d7ce && code <= 0x1d7ff) {
+      out += String.fromCharCode(48 + ((code - 0x1d7ce) % 10));
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+/**
+ * Inspects a pasted or typed equation and auto-detects the most appropriate
+ * mathematical operation when the input clearly specifies one (e.g. implicit (x,y),
+ * polar r(θ), piecewise, integral, limit, summation).
+ */
+export function detectSmartOperation(
+  rawInput: string,
+  currentOp: OperationType
+): Partial<OperationParams> | null {
+  const s = normalizeUnicodePreview(rawInput.trim());
+  if (!s) return null;
+
+  if (s.includes("\\begin{cases}") || (s.includes(";") && /\b(if|for)\b/i.test(s))) {
+    if (currentOp !== "piecewise") return { operation: "piecewise" };
+    return null;
+  }
+
+  if (/^r\s*(\([^)]*\))?\s*=/.test(s) || (/(\\theta|θ)/.test(s) && !/[xy]/i.test(s.replace(/\\theta|\\text\{[^}]*\}/g, "")))) {
+    if (currentOp !== "polar") return { operation: "polar", variable: "theta", paramMin: 0, paramMax: 6.28318 };
+    return null;
+  }
+
+  // Detect implicit (x, y) equations like (x^2+y^2-1)^3 = x^2y^3 or x^2+y^2=9
+  const cleanedForVarCheck = s
+    .replace(/\\(text|mathrm|operatorname)\{[^}]*\}/g, "")
+    .replace(/\\[a-zA-Z]+/g, " ");
+  const hasY = /\by\b|y\^|\^.*y|y[0-9]|x.*y|y.*x/.test(cleanedForVarCheck) || cleanedForVarCheck.includes("y");
+  const isExplicitY = /^y\s*=/.test(s) && !s.slice(s.indexOf("=") + 1).includes("y");
+  if (hasY && !isExplicitY && currentOp !== "parametric" && currentOp !== "piecewise") {
+    if (currentOp !== "implicit") {
+      return { operation: "implicit", variable: "x" };
+    }
+    return null;
+  }
+
+  if (s.startsWith("\\int") || s.startsWith("∫")) {
+    const stripped = s.replace(/^(\\int|∫)\s*/, "").replace(/\s*d[a-zA-Z]\s*$/, "");
+    return { operation: "integral", latex: stripped };
+  }
+
+  if (s.startsWith("\\sum") || s.startsWith("∑")) {
+    const stripped = s.replace(/^(\\sum|∑)\s*/, "");
+    return { operation: "summation", variable: "n", latex: stripped };
+  }
+
+  if (s.startsWith("\\prod") || s.startsWith("∏")) {
+    const stripped = s.replace(/^(\\prod|∏)\s*/, "");
+    return { operation: "product", variable: "n", latex: stripped };
+  }
+
+  if (s.startsWith("\\lim") || /^lim\s*\(/i.test(s)) {
+    return { operation: "limit" };
+  }
+
+  return null;
+}
 
 export function formatNumber(n: number, precision: number = 5): string {
   if (!Number.isFinite(n)) {
@@ -220,8 +295,9 @@ export function computeMathOperation(
       originalDisplay: compiled.display,
       resultDisplay: `F(x, y) = 0`,
       accuracy: "NUMERICAL APPROXIMATION",
-      note: "Evaluated by Rust WASM marching-squares contour solver.",
+      note: "Evaluated by Rust WASM marching-squares + bisection contour solver.",
       evaluateImplicit: rustMakeImplicitEvaluator(compiled.slot),
+      evaluateImplicitSegments: rustMakeImplicitSegmentSolver(compiled.slot),
     };
   }
 
@@ -356,6 +432,7 @@ export function computeMathOperation(
       accuracy: "NUMERICAL APPROXIMATION",
       note: "Auto-detected implicit equation in (x, y) via Rust WASM.",
       evaluateImplicit: rustMakeImplicitEvaluator(compiled.slot),
+      evaluateImplicitSegments: rustMakeImplicitSegmentSolver(compiled.slot),
     };
   }
 

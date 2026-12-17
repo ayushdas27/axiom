@@ -8,7 +8,9 @@ enum Token {
     Minus,
     Star,
     Slash,
+    Percent,
     Caret,
+    Bang,
     LParen,
     RParen,
     Comma,
@@ -19,11 +21,79 @@ enum Token {
 pub struct ParsedEquation {
     pub expr: Expr,
     pub display: String,
-    pub had_equals: bool,
     pub is_implicit: bool,
 }
 
-fn replace_braced_cmd(input: &str, cmd: &str, arg_count: usize, format_fn: fn(&[String]) -> String) -> String {
+/// Maps Unicode Mathematical Alphanumeric Symbols (e.g. 𝑥, 𝑦, 𝒂, 𝐁, 𝟎) and
+/// common math symbols to clean ASCII equivalents.
+fn normalize_unicode_math(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        let code = ch as u32;
+        // Mathematical Bold / Italic / Bold-Italic / Script / Fraktur / Sans / Mono A-Z, a-z
+        if (0x1D400..=0x1D6A3).contains(&code) {
+            let offset = code - 0x1D400;
+            let in_block = offset % 52;
+            if in_block < 26 {
+                out.push((b'A' + in_block as u8) as char);
+            } else {
+                out.push((b'a' + (in_block - 26) as u8) as char);
+            }
+            continue;
+        }
+        // Mathematical Digits (Bold, Double-struck, Sans, Sans-Bold, Monospace)
+        if (0x1D7CE..=0x1D7FF).contains(&code) {
+            let digit = (code - 0x1D7CE) % 10;
+            out.push((b'0' + digit as u8) as char);
+            continue;
+        }
+        // Letterlike symbols
+        match ch {
+            '\u{210E}' => out.push('h'), // Planck constant ℎ
+            '\u{2107}' | '\u{212F}' => out.push('e'), // ℯ
+            '\u{2113}' => out.push('l'), // ℓ
+            '\u{211D}' => out.push('R'),
+            '−' | '–' | '—' => out.push('-'),
+            '·' | '•' | '×' | '∗' => out.push('*'),
+            '÷' | '⁄' => out.push('/'),
+            '²' => out.push_str("^2"),
+            '³' => out.push_str("^3"),
+            '⁴' => out.push_str("^4"),
+            '⁵' => out.push_str("^5"),
+            '⁶' => out.push_str("^6"),
+            '⁷' => out.push_str("^7"),
+            '⁸' => out.push_str("^8"),
+            '⁹' => out.push_str("^9"),
+            '⁰' => out.push_str("^0"),
+            '¹' => out.push_str("^1"),
+            'π' | '𝜋' => out.push_str(" pi "),
+            'θ' | '𝜃' => out.push_str(" theta "),
+            'τ' | '𝜏' => out.push_str(" tau "),
+            'φ' | 'ϕ' | '𝜑' => out.push_str(" phi "),
+            'α' | '𝛼' => out.push_str(" alpha "),
+            'β' | '𝛽' => out.push_str(" beta "),
+            'γ' | '𝛾' => out.push_str(" gamma "),
+            'δ' | '𝛿' => out.push_str(" delta "),
+            'λ' | '𝜆' => out.push_str(" lambda "),
+            'μ' | '𝜇' => out.push_str(" mu "),
+            'ω' | '𝜔' => out.push_str(" omega "),
+            'σ' | '𝜎' => out.push_str(" sigma "),
+            'ψ' | '𝜓' => out.push_str(" psi "),
+            '∞' => out.push_str(" Infinity "),
+            '√' => out.push_str(" sqrt "),
+            '∛' => out.push_str(" cbrt "),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn replace_braced_cmd(
+    input: &str,
+    cmd: &str,
+    arg_count: usize,
+    format_fn: fn(&[String]) -> String,
+) -> String {
     let mut out = input.to_string();
     let token = format!("\\{}", cmd);
     let mut guard = 0;
@@ -33,11 +103,9 @@ fn replace_braced_cmd(input: &str, cmd: &str, arg_count: usize, format_fn: fn(&[
             break;
         }
         guard += 1;
-        // Ensure we don't match a longer command like \fracx
         let after = idx + token.len();
         if let Some(next_ch) = out[after..].chars().next() {
             if next_ch.is_ascii_alphabetic() {
-                // Skip past this false match by breaking if no other occurrences
                 break;
             }
         }
@@ -91,9 +159,8 @@ fn replace_braced_cmd(input: &str, cmd: &str, arg_count: usize, format_fn: fn(&[
 }
 
 pub fn normalize_latex(raw: &str) -> String {
-    let mut s = raw.trim().to_string();
+    let mut s = normalize_unicode_math(raw.trim());
 
-    // Strip MathLive spacing / placeholder wrappers
     for pat in [
         "\\placeholder{}",
         "\\left",
@@ -108,17 +175,14 @@ pub fn normalize_latex(raw: &str) -> String {
         s = s.replace(pat, " ");
     }
 
-    // Replace \operatorname{foo}, \mathrm{foo}, \text{foo}
     s = replace_braced_cmd(&s, "operatorname", 1, |a| format!(" {} ", a[0]));
     s = replace_braced_cmd(&s, "mathrm", 1, |a| format!(" {} ", a[0]));
     s = replace_braced_cmd(&s, "text", 1, |a| format!(" {} ", a[0]));
 
-    // Fractions
     s = replace_braced_cmd(&s, "dfrac", 2, |a| format!("(({})/({}))", a[0], a[1]));
     s = replace_braced_cmd(&s, "tfrac", 2, |a| format!("(({})/({}))", a[0], a[1]));
     s = replace_braced_cmd(&s, "frac", 2, |a| format!("(({})/({}))", a[0], a[1]));
 
-    // \sqrt[n]{x} and \sqrt{x}
     while let Some(idx) = s.find("\\sqrt[") {
         if let Some(close_br) = s[idx + 6..].find(']') {
             let n_str = &s[idx + 6..idx + 6 + close_br];
@@ -150,7 +214,6 @@ pub fn normalize_latex(raw: &str) -> String {
     }
     s = replace_braced_cmd(&s, "sqrt", 1, |a| format!("sqrt({})", a[0]));
 
-    // \log_{base}(x) or \log_base(x) -> log(x, base)
     while let Some(idx) = s.find("\\log_") {
         let after = &s[idx + 5..];
         let (base, rem) = if after.starts_with('{') {
@@ -190,7 +253,6 @@ pub fn normalize_latex(raw: &str) -> String {
         break;
     }
 
-    // Named LaTeX commands & Unicode symbols
     let replacements: &[(&str, &str)] = &[
         ("\\cdot", "*"),
         ("\\times", "*"),
@@ -209,12 +271,21 @@ pub fn normalize_latex(raw: &str) -> String {
         ("\\psi", " psi "),
         ("\\tau", " tau "),
         ("\\infty", " Infinity "),
+        ("\\arcsinh", " asinh "),
+        ("\\arccosh", " acosh "),
+        ("\\arctanh", " atanh "),
         ("\\arcsin", " asin "),
         ("\\arccos", " acos "),
         ("\\arctan", " atan "),
+        ("\\arcsec", " asec "),
+        ("\\arccsc", " acsc "),
+        ("\\arccot", " acot "),
         ("\\sinh", " sinh "),
         ("\\cosh", " cosh "),
         ("\\tanh", " tanh "),
+        ("\\sech", " sech "),
+        ("\\csch", " csch "),
+        ("\\coth", " coth "),
         ("\\sin", " sin "),
         ("\\cos", " cos "),
         ("\\tan", " tan "),
@@ -225,30 +296,47 @@ pub fn normalize_latex(raw: &str) -> String {
         ("\\log", " log "),
         ("\\exp", " exp "),
         ("\\abs", " abs "),
+        ("\\cbrt", " cbrt "),
         ("\\floor", " floor "),
         ("\\ceil", " ceil "),
+        ("\\round", " round "),
         ("\\sign", " sign "),
-        ("π", " pi "),
-        ("θ", " theta "),
-        ("·", "*"),
-        ("×", "*"),
-        ("÷", "/"),
-        ("−", "-"),
-        ("–", "-"),
-        ("²", "^2"),
-        ("³", "^3"),
-        ("⁴", "^4"),
-        ("√", "sqrt"),
+        ("\\erf", " erf "),
+        ("\\sinc", " sinc "),
+        ("\\Gamma", " gamma "),
     ];
 
     for (from, to) in replacements {
         s = s.replace(from, to);
     }
 
-    // Convert braces `{` `}` to parentheses `(` `)`
     s = s.replace('{', "(").replace('}', ")");
-
     s
+}
+
+fn is_two_arg_fn(name: &str) -> bool {
+    matches!(name, "min" | "max" | "hypot" | "atan2" | "log" | "mod")
+}
+
+fn is_known_ident(name: &str) -> bool {
+    FnKind::from_name(name).is_some()
+        || is_two_arg_fn(name)
+        || matches!(
+            name,
+            "pi" | "theta"
+                | "alpha"
+                | "beta"
+                | "gamma"
+                | "delta"
+                | "lambda"
+                | "mu"
+                | "omega"
+                | "sigma"
+                | "phi"
+                | "psi"
+                | "tau"
+                | "Infinity"
+        )
 }
 
 fn tokenize(input: &str) -> Result<Vec<Token>, String> {
@@ -277,7 +365,6 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
                     break;
                 }
             }
-            // Scientific notation like 1e-5
             if i < chars.len() && (chars[i] == 'e' || chars[i] == 'E') {
                 let next_is_exp = i + 1 < chars.len()
                     && (chars[i + 1].is_ascii_digit()
@@ -309,30 +396,9 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
                 i += 1;
             }
             let ident: String = chars[start..i].iter().collect();
-            // Split concatenated identifiers like "xy" or "2x" -> already split num,
-            // but if someone writes "xy" and it's not a known function/constant, split into single chars!
-            if FnKind::from_name(&ident).is_some()
-                || matches!(
-                    ident.as_str(),
-                    "pi" | "theta"
-                        | "alpha"
-                        | "beta"
-                        | "gamma"
-                        | "delta"
-                        | "lambda"
-                        | "mu"
-                        | "omega"
-                        | "sigma"
-                        | "phi"
-                        | "psi"
-                        | "tau"
-                        | "Infinity"
-                )
-                || ident.len() == 1
-            {
+            if is_known_ident(&ident) || ident.len() == 1 {
                 raw_tokens.push(Token::Ident(ident));
             } else {
-                // Split multi-letter unknown ident into individual variables, e.g. "xy" -> "x", "y"
                 for c in ident.chars() {
                     raw_tokens.push(Token::Ident(c.to_string()));
                 }
@@ -345,7 +411,9 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
             '-' => raw_tokens.push(Token::Minus),
             '*' => raw_tokens.push(Token::Star),
             '/' => raw_tokens.push(Token::Slash),
+            '%' => raw_tokens.push(Token::Percent),
             '^' => raw_tokens.push(Token::Caret),
+            '!' => raw_tokens.push(Token::Bang),
             '(' | '[' => raw_tokens.push(Token::LParen),
             ')' | ']' => raw_tokens.push(Token::RParen),
             ',' => raw_tokens.push(Token::Comma),
@@ -360,8 +428,8 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
     for tok in raw_tokens {
         if let Some(prev) = out.last() {
             let prev_is_value = match prev {
-                Token::Num(_) | Token::RParen => true,
-                Token::Ident(name) => FnKind::from_name(name).is_none(),
+                Token::Num(_) | Token::RParen | Token::Bang => true,
+                Token::Ident(name) => FnKind::from_name(name).is_none() && !is_two_arg_fn(name),
                 _ => false,
             };
             let curr_starts_value = matches!(
@@ -436,6 +504,11 @@ impl Parser {
                     let right = self.parse_unary()?;
                     left = Expr::div(left, right);
                 }
+                Token::Percent => {
+                    self.next();
+                    let right = self.parse_unary()?;
+                    left = Expr::rem(left, right);
+                }
                 _ => break,
             }
         }
@@ -458,14 +531,23 @@ impl Parser {
     }
 
     fn parse_power(&mut self) -> Result<Expr, String> {
-        let base = self.parse_primary()?;
+        let base = self.parse_postfix()?;
         if let Some(Token::Caret) = self.peek() {
             self.next();
-            let exp = self.parse_unary()?; // Right-associative & allows x^-2
+            let exp = self.parse_unary()?;
             Ok(Expr::pow(base, exp))
         } else {
             Ok(base)
         }
+    }
+
+    fn parse_postfix(&mut self) -> Result<Expr, String> {
+        let mut expr = self.parse_primary()?;
+        while let Some(Token::Bang) = self.peek() {
+            self.next();
+            expr = Expr::call(FnKind::Fact, expr);
+        }
+        Ok(expr)
     }
 
     fn parse_primary(&mut self) -> Result<Expr, String> {
@@ -489,8 +571,41 @@ impl Parser {
                 if name == "Infinity" {
                     return Ok(Expr::Num(f64::INFINITY));
                 }
+
+                if is_two_arg_fn(&name) {
+                    if let Some(Token::LParen) = self.peek() {
+                        self.next();
+                        let first = self.parse_expr()?;
+                        if let Some(Token::Comma) = self.peek() {
+                            self.next();
+                            let second = self.parse_expr()?;
+                            match self.next() {
+                                Some(Token::RParen) => {
+                                    return match name.as_str() {
+                                        "min" => Ok(Expr::Min(Box::new(first), Box::new(second))),
+                                        "max" => Ok(Expr::Max(Box::new(first), Box::new(second))),
+                                        "hypot" => Ok(Expr::Hypot(Box::new(first), Box::new(second))),
+                                        "atan2" => Ok(Expr::Atan2(Box::new(first), Box::new(second))),
+                                        "mod" => Ok(Expr::Mod(Box::new(first), Box::new(second))),
+                                        _ => Ok(Expr::LogBase(Box::new(first), Box::new(second))),
+                                    };
+                                }
+                                _ => return Err("Missing closing ')'".to_string()),
+                            }
+                        } else if name == "log" {
+                            match self.next() {
+                                Some(Token::RParen) => {
+                                    return Ok(Expr::call(FnKind::Log10, first));
+                                }
+                                _ => return Err("Missing closing ')'".to_string()),
+                            }
+                        } else {
+                            return Err(format!("Function '{}' expects 2 arguments", name));
+                        }
+                    }
+                }
+
                 if let Some(fn_kind) = FnKind::from_name(&name) {
-                    // Support trig power shorthand like sin^2(x)
                     let mut fn_power: Option<Expr> = None;
                     if let Some(Token::Caret) = self.peek() {
                         self.next();
@@ -505,27 +620,11 @@ impl Parser {
                     let arg_expr = if let Some(Token::LParen) = self.peek() {
                         self.next();
                         let first = self.parse_expr()?;
-                        if let Some(Token::Comma) = self.peek() {
-                            self.next();
-                            let second = self.parse_expr()?;
-                            match self.next() {
-                                Some(Token::RParen) => {
-                                    let call = Expr::LogBase(Box::new(first), Box::new(second));
-                                    return Ok(if let Some(p) = fn_power {
-                                        Expr::pow(call, p)
-                                    } else {
-                                        call
-                                    });
-                                }
-                                _ => return Err("Missing closing ')'".to_string()),
-                            }
-                        }
                         match self.next() {
                             Some(Token::RParen) => first,
                             _ => return Err("Missing closing ')'".to_string()),
                         }
                     } else {
-                        // Allow space-separated argument like `sin x` or `ln x`
                         self.parse_power()?
                     };
 
@@ -572,7 +671,6 @@ pub fn parse_equation(raw: &str, force_implicit: bool) -> Result<ParsedEquation,
             return Err("Incomplete equation around '='.".to_string());
         }
 
-        // Check if LHS is a simple explicit function assignment: y = ..., f(x) = ..., r = ..., r(theta) = ...
         let is_simple_lhs = !force_implicit
             && (lhs_str == "y"
                 || lhs_str == "r"
@@ -581,26 +679,22 @@ pub fn parse_equation(raw: &str, force_implicit: bool) -> Result<ParsedEquation,
 
         if is_simple_lhs {
             let rhs_expr = parse_single_expr(rhs_str)?;
-            // If RHS also contains y, treat as implicit!
             if rhs_expr.contains_var("y") && lhs_str == "y" {
                 let lhs_expr = parse_single_expr(lhs_str)?;
                 let diff = Expr::sub(lhs_expr, rhs_expr);
                 return Ok(ParsedEquation {
                     display: format!("{} = {}", lhs_str, rhs_str),
                     expr: diff,
-                    had_equals: true,
                     is_implicit: true,
                 });
             }
             return Ok(ParsedEquation {
                 display: format!("{}", rhs_expr),
                 expr: rhs_expr,
-                had_equals: true,
                 is_implicit: false,
             });
         }
 
-        // Otherwise treat as LHS - RHS = 0
         let lhs_expr = parse_single_expr(lhs_str)?;
         let rhs_expr = parse_single_expr(rhs_str)?;
         let combined = Expr::sub(lhs_expr, rhs_expr);
@@ -608,7 +702,6 @@ pub fn parse_equation(raw: &str, force_implicit: bool) -> Result<ParsedEquation,
         return Ok(ParsedEquation {
             display: format!("{} = {}", lhs_str, rhs_str),
             expr: combined,
-            had_equals: true,
             is_implicit: force_implicit || has_y,
         });
     }
@@ -618,7 +711,6 @@ pub fn parse_equation(raw: &str, force_implicit: bool) -> Result<ParsedEquation,
     Ok(ParsedEquation {
         display: format!("{}", expr),
         expr,
-        had_equals: false,
         is_implicit: force_implicit || has_y,
     })
 }

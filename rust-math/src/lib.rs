@@ -288,3 +288,134 @@ pub extern "C" fn get_slot_text(slot: i32, out_ptr: *mut u8, max_len: usize) -> 
 pub extern "C" fn get_last_error(out_ptr: *mut u8, max_len: usize) -> usize {
     LAST_ERROR.with(|e| write_str(&e.borrow(), out_ptr, max_len))
 }
+
+/// High-speed native Rust marching-squares contour solver with bisection refinement.
+/// Writes [x1, y1, x2, y2, ...] into `out_ptr` (capacity `max_segments * 4` f64s).
+/// Returns number of line segments written.
+#[no_mangle]
+pub extern "C" fn eval_implicit_segments(
+    slot: i32,
+    x_min: f64,
+    x_max: f64,
+    y_min: f64,
+    y_max: f64,
+    cols: usize,
+    rows: usize,
+    out_ptr: *mut f64,
+    max_segments: usize,
+) -> usize {
+    if slot < 0 || out_ptr.is_null() || cols < 2 || rows < 2 || max_segments == 0 {
+        return 0;
+    }
+
+    SLOTS.with(|s| {
+        let borrow = s.borrow();
+        let Some(c) = borrow.get(slot as usize) else {
+            return 0;
+        };
+
+        let dx = (x_max - x_min) / (cols as f64);
+        let dy = (y_max - y_min) / (rows as f64);
+        let nx = cols + 1;
+        let ny = rows + 1;
+        let mut grid = vec![f64::NAN; nx * ny];
+
+        for j in 0..ny {
+            let y = y_min + (j as f64) * dy;
+            for i in 0..nx {
+                let x = x_min + (i as f64) * dx;
+                grid[j * nx + i] = c.expr.eval(&c.primary_var, x, y);
+            }
+        }
+
+        let out = unsafe { std::slice::from_raw_parts_mut(out_ptr, max_segments * 4) };
+        let mut seg_count = 0usize;
+
+        let refine_edge = |x0: f64, y0: f64, x1: f64, y1: f64, v0: f64, v1: f64| -> (f64, f64) {
+            let denom = v1 - v0;
+            if denom.abs() < 1e-18 {
+                return (0.5 * (x0 + x1), 0.5 * (y0 + y1));
+            }
+            // Linear seed + 3 bisection steps for sharp cusps
+            let mut t0 = 0.0f64;
+            let mut t1 = 1.0f64;
+            let mut f0 = v0;
+            let mut t = (-v0 / denom).clamp(0.0, 1.0);
+            for _ in 0..3 {
+                let mx = x0 + t * (x1 - x0);
+                let my = y0 + t * (y1 - y0);
+                let fm = c.expr.eval(&c.primary_var, mx, my);
+                if !fm.is_finite() {
+                    break;
+                }
+                if (f0 > 0.0) == (fm > 0.0) {
+                    t0 = t;
+                    f0 = fm;
+                } else {
+                    t1 = t;
+                }
+                t = 0.5 * (t0 + t1);
+            }
+            (x0 + t * (x1 - x0), y0 + t * (y1 - y0))
+        };
+
+        for j in 0..rows {
+            let y0 = y_min + (j as f64) * dy;
+            let y1 = y0 + dy;
+            for i in 0..cols {
+                if seg_count >= max_segments {
+                    return seg_count;
+                }
+                let x0 = x_min + (i as f64) * dx;
+                let x1 = x0 + dx;
+
+                let v00 = grid[j * nx + i];
+                let v10 = grid[j * nx + (i + 1)];
+                let v11 = grid[(j + 1) * nx + (i + 1)];
+                let v01 = grid[(j + 1) * nx + i];
+
+                if !v00.is_finite() || !v10.is_finite() || !v11.is_finite() || !v01.is_finite() {
+                    continue;
+                }
+
+                let mut pts: [(f64, f64); 4] = [(0.0, 0.0); 4];
+                let mut npts = 0usize;
+
+                if (v00 >= 0.0) != (v10 >= 0.0) {
+                    pts[npts] = refine_edge(x0, y0, x1, y0, v00, v10);
+                    npts += 1;
+                }
+                if (v10 >= 0.0) != (v11 >= 0.0) {
+                    pts[npts] = refine_edge(x1, y0, x1, y1, v10, v11);
+                    npts += 1;
+                }
+                if (v11 >= 0.0) != (v01 >= 0.0) {
+                    pts[npts] = refine_edge(x1, y1, x0, y1, v11, v01);
+                    npts += 1;
+                }
+                if (v01 >= 0.0) != (v00 >= 0.0) {
+                    pts[npts] = refine_edge(x0, y1, x0, y0, v01, v00);
+                    npts += 1;
+                }
+
+                if npts >= 2 && seg_count < max_segments {
+                    let base = seg_count * 4;
+                    out[base] = pts[0].0;
+                    out[base + 1] = pts[0].1;
+                    out[base + 2] = pts[1].0;
+                    out[base + 3] = pts[1].1;
+                    seg_count += 1;
+                }
+                if npts == 4 && seg_count < max_segments {
+                    let base = seg_count * 4;
+                    out[base] = pts[2].0;
+                    out[base + 1] = pts[2].1;
+                    out[base + 2] = pts[3].0;
+                    out[base + 3] = pts[3].1;
+                    seg_count += 1;
+                }
+            }
+        }
+        seg_count
+    })
+}
