@@ -1,4 +1,5 @@
 export type OperationType =
+  | "solve"
   | "plot"
   | "derivative"
   | "integral"

@@ -14,11 +14,13 @@ import {
 } from "lucide-react";
 import { computeMathOperation, formatNumber } from "@/lib/math-engine";
 import { MathComputationResult, OperationParams } from "@/lib/math-types";
+import { solveMathProblem, SolverResult } from "@/lib/math-solver";
 import { initRustWasm } from "@/lib/rust-wasm";
 import { BootSequence } from "./BootSequence";
 import { EquationComposer } from "./EquationComposer";
 import { GrainBackground } from "./GrainBackground";
 import { MathGraph, Viewport } from "./MathGraph";
+import { SolverPanel } from "./SolverPanel";
 
 const DEFAULT_VIEWPORT: Viewport = {
   xMin: -8,
@@ -49,6 +51,7 @@ export const Workspace: React.FC = () => {
 
   const [params, setParams] = useState<OperationParams>(INITIAL_PARAMS);
   const [result, setResult] = useState<MathComputationResult | null>(null);
+  const [solverResult, setSolverResult] = useState<SolverResult | null>(null);
   const [viewport, setViewport] = useState<Viewport>(DEFAULT_VIEWPORT);
 
   const [isPlaying, setIsPlaying] = useState(true);
@@ -111,15 +114,45 @@ export const Workspace: React.FC = () => {
   useEffect(() => {
     if (!wasmReady) return;
     const timer = setTimeout(() => {
-      const computed = computeMathOperation(params);
-      setResult(computed);
+      if (params.operation === "solve") {
+        const solved = solveMathProblem(params.latex);
+        setSolverResult(solved);
+        if (solved.ok && solved.graphAction) {
+          const graphParams: OperationParams = {
+            ...params,
+            ...solved.graphAction,
+          };
+          setResult(computeMathOperation(graphParams));
+        } else {
+          setResult(null);
+        }
+      } else {
+        setSolverResult(null);
+        const computed = computeMathOperation(params);
+        setResult(computed);
+      }
     }, 100);
     return () => clearTimeout(timer);
   }, [params, wasmReady]);
 
   const handleExecute = useCallback(() => {
-    const computed = computeMathOperation(params);
-    setResult(computed);
+    if (params.operation === "solve") {
+      const solved = solveMathProblem(params.latex);
+      setSolverResult(solved);
+      if (solved.ok && solved.graphAction) {
+        const graphParams: OperationParams = {
+          ...params,
+          ...solved.graphAction,
+        };
+        setResult(computeMathOperation(graphParams));
+      } else {
+        setResult(null);
+      }
+    } else {
+      setSolverResult(null);
+      const computed = computeMathOperation(params);
+      setResult(computed);
+    }
     setIsPlaying(true);
     setAnimTrigger((t) => t + 1);
   }, [params]);
@@ -127,6 +160,7 @@ export const Workspace: React.FC = () => {
   const handleClear = useCallback(() => {
     setParams((prev) => ({ ...prev, latex: "", secondaryLatex: "" }));
     setResult(null);
+    setSolverResult(null);
   }, []);
 
   const zoom = (factor: number) => {
@@ -311,8 +345,22 @@ export const Workspace: React.FC = () => {
           </div>
         </header>
 
-        {/* Bottom Dock: Viewport Controls + Persistent Equation Composer */}
+        {/* Bottom Dock: Solver Panel (when active) + Viewport Controls + Persistent Equation Composer */}
         <div className="pointer-events-none mt-auto relative z-20 px-3 pb-3 sm:px-6 sm:pb-5 flex flex-col gap-2.5">
+          {params.operation === "solve" && (
+            <SolverPanel
+              result={solverResult}
+              onSelectExample={(query) => {
+                const next: OperationParams = {
+                  ...params,
+                  operation: "solve",
+                  latex: query,
+                };
+                setParams(next);
+              }}
+            />
+          )}
+
           {/* Compact Viewport & Animation Controls */}
           <div className="pointer-events-auto flex items-center justify-between max-w-3xl w-full mx-auto">
             <div className="flex items-center gap-1 bg-[#080808]/88 border border-[#1A1A1A] p-1 backdrop-blur-sm">

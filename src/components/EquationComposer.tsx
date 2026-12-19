@@ -24,6 +24,13 @@ const OPERATIONS: {
   secondaryPreset?: string;
 }[] = [
   {
+    id: "solve",
+    category: "BASIC",
+    label: "Solve Problem",
+    symbol: "⇒",
+    presetLatex: "2x^2 - 5x + 2 = 0",
+  },
+  {
     id: "plot",
     category: "BASIC",
     label: "Function Plot",
@@ -446,7 +453,7 @@ export const EquationComposer: React.FC<EquationComposerProps> = ({
             />
           </button>
 
-          {/* MathLive Input(s) */}
+          {/* MathLive Input(s) or Natural Math Solver Input */}
           <div className="flex-1 min-w-0 flex flex-col sm:flex-row sm:items-center gap-1.5 px-1">
             <div className="flex-1 min-w-0 flex items-center gap-2">
               {params.operation === "parametric" && (
@@ -454,20 +461,39 @@ export const EquationComposer: React.FC<EquationComposerProps> = ({
                   x(t)=
                 </span>
               )}
-              <MathFieldInput
-                ref={mathFieldRef}
-                value={params.latex}
-                onChange={(latex) => {
-                  const detected = detectSmartOperation(latex, params.operation);
-                  if (detected) {
-                    onParamsChange({ ...params, latex, ...detected });
-                  } else {
-                    onParamsChange({ ...params, latex });
+              {params.operation === "solve" ? (
+                <input
+                  type="text"
+                  value={params.latex}
+                  onChange={(e) =>
+                    onParamsChange({ ...params, latex: e.target.value })
                   }
-                }}
-                onSubmit={onExecute}
-                placeholder="Enter any mathematical expression..."
-              />
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      onExecute();
+                    }
+                  }}
+                  placeholder="Ask or enter any math problem (e.g. 2x^2 - 5x + 2 = 0, HCF of 36 and 48, det([[1,2],[3,4]]))..."
+                  aria-label="Universal math solver input"
+                  className="w-full bg-transparent text-[#FFFFFF] placeholder:text-[#777777] font-mono-tech text-sm sm:text-base py-1.5 outline-none border-none select-text"
+                />
+              ) : (
+                <MathFieldInput
+                  ref={mathFieldRef}
+                  value={params.latex}
+                  onChange={(latex) => {
+                    const detected = detectSmartOperation(latex, params.operation);
+                    if (detected) {
+                      onParamsChange({ ...params, latex, ...detected });
+                    } else {
+                      onParamsChange({ ...params, latex });
+                    }
+                  }}
+                  onSubmit={onExecute}
+                  placeholder="Enter any mathematical expression..."
+                />
+              )}
             </div>
 
             {params.operation === "parametric" && (
@@ -522,7 +548,9 @@ export const EquationComposer: React.FC<EquationComposerProps> = ({
               onClick={onExecute}
               className="h-9 px-3 sm:px-4 flex items-center gap-1.5 bg-[#FFFFFF] hover:bg-[#EAEAEA] text-[#000000] font-mono-tech text-[10px] tracking-[0.2em] uppercase font-medium transition-colors cursor-pointer"
             >
-              <span className="hidden sm:inline">VISUALIZE</span>
+              <span className="hidden sm:inline">
+                {params.operation === "solve" ? "SOLVE" : "VISUALIZE"}
+              </span>
               <CornerDownLeft className="w-3.5 h-3.5" />
             </button>
           </div>
